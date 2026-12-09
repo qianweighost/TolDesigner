@@ -846,20 +846,55 @@ def monte_carlo(links: list[dict], n: int = 100000, seed: int | None = 20260918,
     if n < 1000:
         raise DesignError("仿真次数建议不少于 1000 次")
     n = min(n, 2_000_000)
+    bins = int(bins)
+    if bins < 1:
+        raise DesignError("直方图分箱数必须大于 0")
 
     rng = random.Random(seed)
     cs = [link_calc(l, use_thermal) for l in act]
     N0 = sum(c["xi"] * c["nominal"] for c in cs)
 
+    # 仿真期间各环参数不变。将字典读取和分布参数提取移出最内层循环，
+    # 避免在最多 200 万次抽样中反复执行相同工作。
+    samplers = [(c["xi"], c["dist"], c["dmid"], c["T"], c["k"], c["e"])
+                for c in cs]
+    target_limits = None
+    if target:
+        raw_n = target.get("nominal", None)
+        try:
+            tn = None if raw_n in (None, "", "auto") else float(raw_n)
+        except (TypeError, ValueError):
+            tn = None
+        tn = N0 if tn is None else tn
+        low = tn + float(target.get("ei", 0.0))
+        high = tn + float(target.get("es", 0.0))
+        target_limits = (low, high, low - N0, high - N0)
+
     samples = []
+    sample_sum = 0.0
+    pass_count = 0
     for _ in range(n):
         s = 0.0
-        for c in cs:
-            s += c["xi"] * _sample(c, c["dist"], rng)
+        for xi, dist, mu, tolerance, k, e in samplers:
+            if tolerance <= 0:
+                continue
+            if dist == "uniform":
+                half = tolerance / 2.0
+                value = rng.uniform(mu - half, mu + half)
+            elif dist == "triangular":
+                half = tolerance / 2.0
+                value = rng.triangular(mu - half, mu + half, mu)
+            else:
+                sigma_i = k * tolerance / 6.0
+                value = rng.gauss(mu + e * tolerance / 2.0, sigma_i)
+            s += xi * value
         samples.append(s)
+        sample_sum += s
+        if target_limits is not None and target_limits[2] <= s <= target_limits[3]:
+            pass_count += 1
 
     samples.sort()
-    mean = sum(samples) / n
+    mean = sample_sum / n
     var = sum((v - mean) ** 2 for v in samples) / (n - 1 if n > 1 else 1)
     sigma = math.sqrt(var)
 
@@ -882,20 +917,13 @@ def monte_carlo(links: list[dict], n: int = 100000, seed: int | None = 20260918,
            "hist": {"x0": lo, "dx": step, "counts": counts},
            "mu_shift": mean - N0}
 
-    if target:
-        raw_n = target.get("nominal", None)
-        try:
-            tn = None if raw_n in (None, "", "auto") else float(raw_n)
-        except (TypeError, ValueError):
-            tn = None
-        tn = N0 if tn is None else tn
-        low, high = tn + float(target.get("ei", 0.0)), tn + float(target.get("es", 0.0))
-        k = sum(1 for v in samples if low <= N0 + v <= high)
-        res["pass_count"] = k
-        res["pass_rate"] = k / n
-        res["ppm"] = (1 - k / n) * 1e6
-        res["limit_low"] = low - N0
-        res["limit_high"] = high - N0
+    if target_limits is not None:
+        low, high, limit_low, limit_high = target_limits
+        res["pass_count"] = pass_count
+        res["pass_rate"] = pass_count / n
+        res["ppm"] = (1 - pass_count / n) * 1e6
+        res["limit_low"] = limit_low
+        res["limit_high"] = limit_high
         if sigma > 0:
             cap = _capability(N0 + mean, sigma, low, high)
             res.update({kk: cap[kk] for kk in ("cp", "cpk", "ppk", "z",

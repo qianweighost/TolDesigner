@@ -16,7 +16,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from PySide6.QtCore import QSize, Qt, QTimer, QUrl  # noqa: E402
+from PySide6.QtCore import QSignalBlocker, QSize, Qt, QTimer, QUrl  # noqa: E402
 from PySide6.QtGui import QDesktopServices, QFont, QIcon, QPixmap  # noqa: E402
 from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QMainWindow,  # noqa: E402
                                QPushButton, QTabWidget, QVBoxLayout, QWidget)
@@ -27,7 +27,7 @@ from ui.pages import (AllocPage, HelpPage, SimPage, StdPage,  # noqa: E402
                       TolPage)
 
 APP_NAME = "尺寸链公差分析计算器"
-APP_VERSION = "1.4"
+APP_VERSION = "1.6"
 APP_SUB = ("尺寸链正算（极值法 / 统计法） · 公差分配反算 · "
            "蒙特卡洛仿真 · 标准公差库")
 
@@ -221,25 +221,45 @@ class MainWindow(QMainWindow):
         except Exception:  # noqa: BLE001 —— 存盘失败不该影响使用
             return False
 
+    def save_project_profile(self, name: str):
+        return persist.save_profile(name, self.snapshot())
+
+    def load_project_profile(self, name: str) -> bool:
+        data = persist.load_profile(name)
+        if data is None:
+            return False
+        self.load_project(data)
+        return True
+
+    def delete_project_profile(self, name: str) -> bool:
+        return persist.delete_profile(name)
+
     def restore_last(self) -> bool:
         """读回上次编辑；没有记录或文件损坏就保持默认示例。"""
         data = persist.load()
-        if not data:
+        if data is None:
             return False
+        self._apply_snapshot(data)
+        self._restored = True
+        self._last_saved = json.dumps(data, ensure_ascii=False, sort_keys=True)
+        return True
+
+    def load_project(self, data: dict):
+        """打开已保存的工程，并记录为当前编辑。"""
+        self._apply_snapshot(data, tab=0)
+        self.save_last()
+
+    def _apply_snapshot(self, data: dict, tab: int | None = None):
         from ui.pages import STATE
-        if data.get("links"):
-            STATE.links = [dict(l) for l in data["links"]]
-        STATE.target = dict(data.get("target") or STATE.target)
-        STATE.use_thermal = bool(data.get("use_thermal", False))
-        STATE.n_sigma = data.get("n_sigma", STATE.n_sigma)
-        proj = data.get("project") or {}
-        for k in ("name", "code", "author", "note"):
-            if proj.get(k):
-                STATE.project[k] = proj[k]
-        sim = data.get("sim") or {}
+        STATE.links = [dict(link) for link in data["links"]]
+        STATE.target = dict(data["target"])
+        STATE.use_thermal = data["use_thermal"]
+        STATE.n_sigma = data["n_sigma"]
+        STATE.project = dict(data["project"])
+        sim = data["sim"]
         self.p_sim.in_n.set_value(sim.get("n", 100000))
         self.p_sim.in_seed.set_value(sim.get("seed", 20260918))
-        alloc = data.get("alloc") or {}
+        alloc = data["alloc"]
         self.p_alloc.in_tol.set_value(alloc.get("tol", 0.25))
         if alloc.get("method"):
             self.p_alloc.in_method.set_current(alloc["method"])
@@ -248,12 +268,10 @@ class MainWindow(QMainWindow):
         self.p_alloc.in_keep.set_checked(bool(alloc.get("keep", True)))
 
         self.p_tol.load_from_state()
-        tab = int(data.get("tab") or 0)
-        if 0 <= tab < self.tabs.count():
-            self.tabs.setCurrentIndex(tab)
-        self._restored = True
-        self._last_saved = json.dumps(data, ensure_ascii=False, sort_keys=True)
-        return True
+        tab = data["tab"] if tab is None else tab
+        with QSignalBlocker(self.tabs):
+            self.tabs.setCurrentIndex(tab if tab < self.tabs.count() else 0)
+        self._refresh_page(self.tabs.currentIndex())
 
     def reset_to_default(self):
         """清掉历史记录并恢复出厂默认（示例数据）。"""
@@ -269,7 +287,7 @@ class MainWindow(QMainWindow):
         self.p_tol.load_from_state()
         self.refresh_pages()
 
-    def _sync_page(self, i: int):
+    def _refresh_page(self, i: int):
         w = self.tabs.widget(i)
         if isinstance(w, TolPage):
             w.sync_from_state()
@@ -278,6 +296,9 @@ class MainWindow(QMainWindow):
                 w.refresh()
             except Exception:  # noqa: BLE001
                 pass
+
+    def _sync_page(self, i: int):
+        self._refresh_page(i)
         # 换页是个天然的存档点（用户顺手切页后关窗口的概率很高）
         self.save_last()
 

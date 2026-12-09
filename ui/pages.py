@@ -2213,6 +2213,8 @@ PCB 与连接器一栏是行业常规能力值，各家厂会有差异，重要�
 <p>组成环、封闭环要求、工程信息、热膨胀开关、σ 等级、仿真参数、分配参数
 以及当前页签，都会<b>在关窗、切页时立刻存盘</b>，另外每 60 秒兜底存一次；
 下次打开自动恢复，不用每次从头填。</p>
+<p>需要保留多套工程时，可在本页下方点击<b>「保存当前方案」</b>，再用「载入方案」切换，
+也可以删除不再使用的方案。方案包含尺寸链和相关工程参数。</p>
 <p>历史记录存在本机的一个状态文件里（本页底部显示完整路径）。想换台电脑带走配置，
 把它拷过去即可；删掉它、或点本页的<b>「恢复出厂默认」</b>，就回到出厂的示例数据。</p>
 
@@ -2244,6 +2246,27 @@ class HelpPage(QWidget):
             "ol,ul{margin-left:-18px;}")
         card.add(lab)
 
+        # ---- 命名工程方案 ----
+        profile_row = QHBoxLayout()
+        profile_row.setSpacing(8)
+        profile_path = QLabel(f"已保存方案：{persist.profiles_path()}")
+        profile_path.setObjectName("FieldHint")
+        profile_path.setWordWrap(True)
+        profile_row.addWidget(profile_path, 1)
+        b_save = QPushButton("保存当前方案")
+        b_save.setObjectName("Mini")
+        b_save.clicked.connect(self._save_profile)
+        b_load = QPushButton("载入方案")
+        b_load.setObjectName("Mini")
+        b_load.clicked.connect(self._load_profile)
+        b_delete = QPushButton("删除方案")
+        b_delete.setObjectName("Mini")
+        b_delete.clicked.connect(self._delete_profile)
+        profile_row.addWidget(b_save)
+        profile_row.addWidget(b_load)
+        profile_row.addWidget(b_delete)
+        card.add_layout(profile_row)
+
         # ---- 历史记录（上次编辑的自动恢复）管理 ----
         row = QHBoxLayout()
         row.setSpacing(8)
@@ -2264,6 +2287,74 @@ class HelpPage(QWidget):
         row.addWidget(b_reset)
         card.add_layout(row)
         sa.setWidget(card)
+
+    def _save_profile(self):
+        from PySide6.QtWidgets import QInputDialog
+        w = self.window()
+        from ui.pages import STATE
+        default_name = STATE.project.get("name") or "新方案"
+        name, ok = QInputDialog.getText(self, "保存方案", "方案名称：",
+                                        text=default_name)
+        if not ok:
+            return
+        try:
+            exists = name in persist.list_profiles()
+            if exists:
+                answer = QMessageBox.question(
+                    self, "覆盖方案", f"「{name.strip()}」已存在，是否覆盖？",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No)
+                if answer != QMessageBox.StandardButton.Yes:
+                    return
+            w.save_project_profile(name)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "保存失败", str(exc))
+            return
+        QMessageBox.information(self, "保存完成", f"方案「{name.strip()}」已保存。")
+
+    def _load_profile(self):
+        from PySide6.QtWidgets import QInputDialog
+        names = persist.list_profiles()
+        if not names:
+            QMessageBox.information(self, "没有已保存方案", "先保存一个方案，再从这里载入。")
+            return
+        name, ok = QInputDialog.getItem(self, "载入方案", "选择方案：",
+                                        names, 0, False)
+        if not ok:
+            return
+        try:
+            loaded = self.window().load_project_profile(name)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "载入失败", str(exc))
+            return
+        if loaded:
+            QMessageBox.information(self, "载入完成", f"方案「{name}」已载入。")
+        else:
+            QMessageBox.warning(self, "载入失败", "方案文件不存在或内容损坏。")
+
+    def _delete_profile(self):
+        from PySide6.QtWidgets import QInputDialog
+        names = persist.list_profiles()
+        if not names:
+            QMessageBox.information(self, "没有已保存方案", "方案库当前为空。")
+            return
+        name, ok = QInputDialog.getItem(self, "删除方案", "选择要删除的方案：",
+                                        names, 0, False)
+        if not ok:
+            return
+        answer = QMessageBox.question(
+            self, "删除方案", f"确定删除「{name}」吗？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            deleted = self.window().delete_project_profile(name)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "删除失败", str(exc))
+            return
+        if deleted:
+            QMessageBox.information(self, "删除完成", f"方案「{name}」已删除。")
 
     def _open_dir(self):
         d = os.path.dirname(persist.state_path())

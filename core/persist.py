@@ -48,6 +48,11 @@ def state_path() -> str:
     return os.path.join(base, APP_TAG, "last_state.json")
 
 
+def profiles_path() -> str:
+    """已保存工程方案库路径。"""
+    return os.path.join(os.path.dirname(state_path()), "saved_projects.json")
+
+
 def restore_disabled() -> bool:
     return os.environ.get(ENV_NO_RESTORE, "").strip() == "1"
 
@@ -239,6 +244,104 @@ def clear(path: str | None = None) -> bool:
         return False
 
 
+def _profile_name(name: str) -> str:
+    value = str(name or "").strip()
+    if not value or len(value) > 80 or any(ord(ch) < 32 for ch in value):
+        raise ValueError("方案名称需为 1 至 80 个字符，且不能包含控制字符")
+    return value
+
+
+def list_profiles() -> list[str]:
+    """返回方案库中的名称，损坏或缺失的库按空库处理。"""
+    try:
+        with open(profiles_path(), encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return []
+    profiles = doc.get("profiles") if isinstance(doc, dict) else None
+    if not isinstance(profiles, dict):
+        return []
+    return sorted(name for name in profiles if isinstance(name, str))
+
+
+def load_profile(name: str) -> dict | None:
+    """读取并清洗一个已保存方案。"""
+    name = _profile_name(name)
+    try:
+        with open(profiles_path(), encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return None
+    profiles = doc.get("profiles") if isinstance(doc, dict) else None
+    entry = profiles.get(name) if isinstance(profiles, dict) else None
+    state = entry.get("state") if isinstance(entry, dict) else None
+    return normalize(state) if isinstance(state, dict) else None
+
+
+def save_profile(name: str, payload: dict) -> str:
+    """保存或覆盖命名方案，使用原子替换避免留下半截方案库。"""
+    name = _profile_name(name)
+    path = profiles_path()
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        doc = {}
+    profiles = doc.get("profiles") if isinstance(doc, dict) else None
+    profiles = dict(profiles) if isinstance(profiles, dict) else {}
+    profiles[name] = {"saved_at": datetime.datetime.now().isoformat(timespec="seconds"),
+                      "state": normalize(payload)}
+    folder = os.path.dirname(path)
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".saved_projects-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"schema": SCHEMA, "app": APP_TAG, "profiles": profiles},
+                      f, ensure_ascii=False, indent=1)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+    return path
+
+
+def delete_profile(name: str) -> bool:
+    """从方案库删除指定方案。"""
+    name = _profile_name(name)
+    path = profiles_path()
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return False
+    profiles = doc.get("profiles") if isinstance(doc, dict) else None
+    if not isinstance(profiles, dict) or name not in profiles:
+        return False
+    del profiles[name]
+    # 复用相同的原子写入方式。
+    folder = os.path.dirname(path)
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".saved_projects-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"schema": SCHEMA, "app": APP_TAG, "profiles": profiles},
+                      f, ensure_ascii=False, indent=1)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+    return True
+
+
 def describe(payload: dict) -> str:
     """一行摘要，给界面上的提示文字用。"""
     p = normalize(payload)
@@ -251,6 +354,8 @@ def describe(payload: dict) -> str:
 __all__ = ["SCHEMA", "ENV_PATH", "ENV_NO_RESTORE", "ENV_NO_AUTOSAVE",
            "state_path", "restore_disabled", "autosave_disabled",
            "clean_link", "clean_links", "normalize", "save", "load", "clear",
+           "profiles_path", "list_profiles", "load_profile", "save_profile",
+           "delete_profile",
            "describe",
            # 供外部构造默认值时用到的兜底常量
            "SIGMA_GRADE_MIN", "SIGMA_GRADE_MAX"]
